@@ -1,186 +1,145 @@
 # API Multi-Tenant com Controle de Acesso Rígido
 
-Back-end para uma operação logística com autenticação JWT, RBAC e isolamento de dados por
-cliente. A mesma rota responde de acordo com o perfil autenticado: gerentes enxergam a operação
-do tenant; motoristas enxergam somente as entregas atribuídas a eles.
+Projeto de portfólio para estudar **backend, autenticação, autorização e isolamento de dados** em um cenário logístico. Uma mesma API atende vários clientes (tenants), sem que o usuário escolha livremente quais dados acessar.
+
+O domínio inclui cadastro de motoristas, entregas, acompanhamento de status e indicadores. Gerentes visualizam a operação do próprio tenant; motoristas visualizam somente suas entregas. Este é um projeto de estudo, sem vínculo com sistemas ou dados de empregadores.
 
 ## Stack
 
-- Node.js 20+
-- NestJS 11
-- PostgreSQL 17
-- TypeORM com migrations
-- Passport e JWT (HS256)
-- Jest, ESLint e Prettier
+- Node.js 20+ e TypeScript
+- NestJS 11, Passport e JWT (HS256)
+- PostgreSQL 17 e TypeORM com migrations
 - Docker e Docker Compose
+- Swagger, Jest, ESLint e Prettier
 
-## Controles de segurança
+## Arquitetura e fluxo de uma requisição
 
-| Camada        | Garantia                                                                       |
-| ------------- | ------------------------------------------------------------------------------ |
-| Autenticação  | Guard JWT global; apenas login e health check são públicos                     |
-| Sessão        | Token curto, algoritmo fixo, emissor e audiência validados                     |
-| Revogação     | Usuário, cargo e tenant são revalidados no banco a cada request                |
-| RBAC          | Matriz central de permissões; ausência de permissão retorna `403`              |
-| Tenant        | `tenantId` vem apenas do JWT validado e entra em todas as consultas de domínio |
-| Motorista     | Leituras também exigem `driverId` igual ao usuário autenticado                 |
-| Banco         | FK composta impede associar motorista de outro tenant                          |
-| Imutabilidade | Triggers bloqueiam alteração do `tenant_id` de usuários e entregas             |
-| Entrada       | DTOs com whitelist; propriedades desconhecidas são rejeitadas                  |
-| Credenciais   | Bcrypt com custo 12; senha nunca é serializada                                 |
-| Abuso         | Rate limit global e limite mais restrito no login                              |
+    Cliente HTTP → JWT Guard → validação do usuário e tenant → Guard de permissões (RBAC)
+                 → Controller/DTO → Service com escopo tenantId/driverId → TypeORM → PostgreSQL
 
-O projeto usa o modelo de banco compartilhado com coluna discriminadora (`tenant_id`). Esse modelo
-permite adicionar tenants sem criar novos schemas e mantém índices compostos apropriados. Em uma
-evolução para requisitos regulatórios, a camada atual também pode ser complementada com PostgreSQL
-Row-Level Security usando uma transação por request.
+O token validado determina o contexto; o perfil e o tenant são revalidados no banco. Os controllers recebem dados validados por DTOs, e os services aplicam regras de domínio antes de consultar ou alterar as entidades.
+
+## Controles de segurança implementados
+
+| Camada | Mecanismo |
+| --- | --- |
+| Autenticação | Guard JWT global; login e health check públicos |
+| Sessão | Expiração, algoritmo fixo, emissor e audiência validados |
+| Revogação | Usuário, cargo e tenant revalidados no banco a cada requisição |
+| RBAC | Permissões centralizadas; ausência de permissão retorna 403 |
+| Tenant | tenantId vem do JWT validado e delimita consultas de domínio |
+| Motorista | Leituras exigem driverId igual ao usuário autenticado |
+| Banco | FK composta evita associação de motorista de outro tenant |
+| Imutabilidade | Triggers bloqueiam alterações de tenant_id de usuários e entregas |
+| Entrada | DTOs com whitelist; propriedades desconhecidas rejeitadas |
+| Credenciais | Bcrypt e exclusão da senha das respostas |
+| Abuso | Rate limiting global e limite menor no login |
+
+O modelo usa banco compartilhado com coluna discriminadora tenant_id; a adoção de Row-Level Security é uma melhoria futura.
 
 ## Perfis e permissões
 
-| Recurso              | Motorista                  | Gerente                                        |
-| -------------------- | -------------------------- | ---------------------------------------------- |
-| Próprio perfil       | Leitura                    | Leitura                                        |
-| Usuários do tenant   | —                          | Listar, consultar, criar motorista e atualizar |
-| Entregas             | Somente atribuídas a ele   | Todas do tenant                                |
-| Criar/editar entrega | —                          | Sim                                            |
-| Atualizar status     | Próprias, seguindo o fluxo | Todas, seguindo o fluxo                        |
-| Dashboard            | Indicadores pessoais       | Indicadores do tenant                          |
+| Recurso | Motorista | Gerente |
+| --- | --- | --- |
+| Próprio perfil | Leitura | Leitura |
+| Usuários do tenant | — | Listar, consultar, criar motorista e atualizar |
+| Entregas | Somente atribuídas a ele | Todas do tenant |
+| Criar/editar entrega | — | Sim |
+| Atualizar status | Próprias, seguindo o fluxo | Todas do tenant, seguindo o fluxo |
+| Dashboard | Indicadores pessoais | Indicadores do tenant |
 
-Fluxos válidos de status:
+- Motorista: PENDING → IN_TRANSIT → DELIVERED.
+- Gerente: PENDING → IN_TRANSIT ou CANCELLED; IN_TRANSIT → DELIVERED ou CANCELLED.
+- Estados finalizados/cancelados são terminais. Uma entrega precisa ter motorista antes de entrar em trânsito.
 
-- Motorista: `PENDING → IN_TRANSIT → DELIVERED`.
-- Gerente: `PENDING → IN_TRANSIT | CANCELLED` e
-  `IN_TRANSIT → DELIVERED | CANCELLED`.
+## Como executar localmente
 
-Entregas finalizadas ou canceladas são terminais. Uma entrega precisa ter motorista antes de entrar
-em trânsito.
+**Pré-requisitos:** Node.js 20+, npm, Docker com Compose e portas livres para banco e API.
 
-## Como executar
+Crie o arquivo de ambiente a partir de .env.example:
 
-Crie o arquivo de ambiente:
+    # Linux/macOS
+    cp .env.example .env
+    # PowerShell
+    Copy-Item .env.example .env
 
-```powershell
-Copy-Item .env.example .env
-```
+Configure as variáveis locais conforme .env.example: conexão PostgreSQL (DATABASE_URL e parâmetros do Compose), JWT_SECRET (segredo aleatório forte) e senhas de seed. Não versionar o .env nem usar credenciais de demonstração fora de ambiente local.
 
-Troque obrigatoriamente o `JWT_SECRET` fora do ambiente local. Depois, inicie o PostgreSQL e prepare
-o banco:
+    docker compose up -d postgres
+    npm ci
+    npm run migration:run
+    npm run seed
+    npm run start:dev
 
-```powershell
-docker compose up -d postgres
-npm install
-npm run migration:run
-npm run seed
-npm run start:dev
-```
+Abra http://localhost:3000/api/v1/health e a documentação Swagger em http://localhost:3000/docs. Se a porta PostgreSQL estiver ocupada, ajuste POSTGRES_PORT e DATABASE_URL de forma consistente; API_PORT altera a porta externa da API no Compose.
 
-Se a porta `5432` já estiver ocupada, use outra porta tanto no Compose quanto na URL, por exemplo
-`POSTGRES_PORT=35432` e
-`DATABASE_URL=postgresql://postgres:postgres@localhost:35432/logistics`.
-Para mudar apenas a porta exposta pela API no Compose, defina `API_PORT`.
-
-A API ficará em `http://localhost:3000/api/v1` e o Swagger em
-`http://localhost:3000/docs`.
-
-O seed é idempotente e cria os seguintes acessos de demonstração:
-
-| Tenant           | Perfil    | E-mail               | Senha padrão  |
-| ---------------- | --------- | -------------------- | ------------- |
-| `acme-logistica` | Gerente   | `gerente@acme.com`   | `Manager@123` |
-| `acme-logistica` | Motorista | `motorista@acme.com` | `Driver@123`  |
-
-As senhas podem ser substituídas por `SEED_MANAGER_PASSWORD` e `SEED_DRIVER_PASSWORD`. Em produção,
-a senha de gerente é obrigatória e não possui fallback.
-
-Para subir API e banco juntos, defina um segredo forte e execute:
-
-```powershell
-$env:JWT_SECRET = 'substitua-por-um-segredo-aleatorio-com-32-ou-mais-caracteres'
-docker compose up --build
-```
-
-O Compose executa migrations antes de iniciar a API. O seed permanece uma ação explícita.
+O seed cria um tenant de demonstração (acme-logistica), um gerente e um motorista. Defina SEED_MANAGER_PASSWORD e SEED_DRIVER_PASSWORD com senhas de desenvolvimento escolhidas por você antes de executá-lo. Consulte src/database/seed.ts para os usuários de demonstração. O seed é uma ação explícita; o Compose executa migrations antes de iniciar a API quando API e banco sobem juntos com docker compose up --build. Use configuração adequada antes de qualquer ambiente não local.
 
 ## Exemplo de autenticação
 
-```http
-POST /api/v1/auth/login
-Content-Type: application/json
+    POST /api/v1/auth/login
+    Content-Type: application/json
 
-{
-  "tenantSlug": "acme-logistica",
-  "email": "gerente@acme.com",
-  "password": "Manager@123"
-}
-```
+    {
+      "tenantSlug": "acme-logistica",
+      "email": "<email-do-usuario-de-demonstracao>",
+      "password": "<senha-configurada-localmente>"
+    }
 
-Use o token retornado nas demais chamadas:
+Use o token retornado nas demais chamadas: Authorization: Bearer SEU_TOKEN. Não existe header X-Tenant-ID; o cliente não escolhe o tenant após autenticar.
 
-```http
-Authorization: Bearer <accessToken>
-```
+## Rotas REST
 
-Não existe header `X-Tenant-ID`: o cliente não escolhe o tenant após autenticar.
+Prefixo: /api/v1. Consulte o Swagger e o [guia de testes](./GUIA_DE_TESTES.md) para o roteiro de uso manual.
 
-## Rotas
+| Método | Rota | Acesso |
+| --- | --- | --- |
+| GET | /health | Público |
+| POST | /auth/login | Público; limite de 5 tentativas/minuto |
+| GET | /auth/me | Motorista/Gerente |
+| GET | /dashboard | Resposta conforme perfil |
+| GET | /deliveries | Escopo conforme perfil |
+| GET | /deliveries/:id | Gerente ou motorista proprietário |
+| POST | /deliveries | Gerente |
+| PATCH | /deliveries/:id | Gerente; enquanto pendente |
+| PATCH | /deliveries/:id/status | Regras conforme perfil |
+| GET | /users | Gerente |
+| GET | /users/:id | Gerente |
+| POST | /users/drivers | Gerente |
+| PATCH | /users/:id | Gerente |
 
-Todas as rotas abaixo usam o prefixo `/api/v1`.
+Listagens aceitam page e limit (máximo 100). Entregas também aceitam status e driverId, sem ampliar o acesso de um motorista.
 
-| Método  | Rota                     | Acesso                             |
-| ------- | ------------------------ | ---------------------------------- |
-| `GET`   | `/health`                | Público                            |
-| `POST`  | `/auth/login`            | Público, 5 tentativas/minuto       |
-| `GET`   | `/auth/me`               | Motorista/Gerente                  |
-| `GET`   | `/dashboard`             | Resposta dinâmica por perfil       |
-| `GET`   | `/deliveries`            | Escopo dinâmico por perfil         |
-| `GET`   | `/deliveries/:id`        | Gerente ou motorista proprietário  |
-| `POST`  | `/deliveries`            | Gerente                            |
-| `PATCH` | `/deliveries/:id`        | Gerente; somente enquanto pendente |
-| `PATCH` | `/deliveries/:id/status` | Regras dinâmicas por perfil        |
-| `GET`   | `/users`                 | Gerente                            |
-| `GET`   | `/users/:id`             | Gerente                            |
-| `POST`  | `/users/drivers`         | Gerente                            |
-| `PATCH` | `/users/:id`             | Gerente                            |
+## Testes e build
 
-As listagens aceitam `page` e `limit` (máximo 100). Entregas também aceitam `status` e `driverId`;
-o filtro `driverId` nunca amplia o acesso de um motorista.
+    npm test -- --runInBand
+    npm run build
+    npm run lint
+    npm run test:cov
+    npm run migration:show
+    npm run migration:revert
 
-## Scripts
+Os testes unitários incluem guard de permissões, serviço de entregas e validação do ambiente. São exercícios com dependências simuladas, não uma verificação de segurança de ponta a ponta com banco real.
 
-```bash
-npm run build             # compila para dist/
-npm run lint              # análise estática
-npm test -- --runInBand   # testes unitários
-npm run test:cov          # cobertura
-npm run migration:show   # estado das migrations
-npm run migration:revert # reverte a última migration
-```
-
-Os testes cobrem autorização por perfil, permissões alternativas, escopo `tenantId + id`,
-propriedade da entrega, validação de motorista no mesmo tenant e transições de status.
-
-Para uma explicação do propósito do projeto e um roteiro completo de uso manual, consulte o
-[Guia prático de testes](./GUIA_DE_TESTES.md).
+**Verificação de 29/12/2026 (código cb0a865):** em Node.js 24, as 3 suítes passaram (12 testes) e o build NestJS foi bem-sucedido. Não foram executados lint, migrações, seed, banco real, Docker ou fluxo HTTP nesta revisão. Veja também [Guia prático de testes](./GUIA_DE_TESTES.md).
 
 ## Estrutura
 
-```text
-src/
-├── auth/          # login, emissão e validação JWT
-├── common/        # guards, decorators, RBAC e contratos compartilhados
-├── config/        # configuração e validação do ambiente
-├── dashboard/     # resposta dinâmica por cargo
-├── database/      # DataSource, migration e seed
-├── deliveries/    # regras logísticas e isolamento de acesso
-├── tenants/       # entidade raiz do cliente
-└── users/         # motoristas, gerentes e administração do tenant
-```
+    src/
+    ├── auth/          # login e validação JWT
+    ├── common/        # guards, decorators e RBAC
+    ├── config/        # configuração e validação do ambiente
+    ├── dashboard/     # indicadores por perfil
+    ├── database/      # DataSource, migration e seed
+    ├── deliveries/    # regras logísticas e isolamento
+    ├── tenants/       # entidade do cliente
+    └── users/         # administração dos usuários
 
-## Decisões de arquitetura
+## Decisões, limites e próximos passos
 
-- `synchronize` fica desabilitado; mudanças de schema passam por migration.
-- A API não expõe criação pública de tenant ou gerente. Esse provisionamento deve ficar em um fluxo
-  administrativo separado, reduzindo a superfície para escalada de privilégio.
-- Gerentes criam somente motoristas. Cargos não podem ser alterados pelos endpoints públicos.
-- Quando um cargo, usuário ou tenant é desativado, tokens antigos deixam de funcionar no request
-  seguinte porque a estratégia JWT consulta o estado atual no banco.
+- synchronize desabilitado: alterações no schema usam migrations.
+- Gerentes criam somente motoristas; criação de tenants/gerentes exige fluxo administrativo separado.
+- Tokens antigos deixam de funcionar nas requisições após desativação do usuário/cargo/tenant, conforme revalidação no banco.
+- Validar isolamento em testes de integração com PostgreSQL real, dois tenants e usuários dos dois perfis.
+- Investigar concorrência, transações, observabilidade, auditoria de alterações e Row-Level Security.
+- Revisar credenciais, TLS e configuração de implantação antes de uso produtivo. Não há deploy de produção validado aqui.
